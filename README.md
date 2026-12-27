@@ -57,3 +57,7 @@ El comando presupone que ambos binarios están en la carpeta del proyecto.
 asegúrate de que esa carpeta permita escritura. La pausa automática reduce la
 actividad del reproductor cuando otra aplicación maximizada o en pantalla
 completa ocupa el monitor principal.
+
+##Paginas recomendadas:
+https://motionbgs.com/
+https://wallsflow.com/

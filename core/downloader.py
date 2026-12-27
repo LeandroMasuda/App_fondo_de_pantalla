@@ -9,6 +9,8 @@ from typing import Callable
 from PySide6.QtCore import QThread, Signal
 from yt_dlp import YoutubeDL
 
+from core.paths import BASE_DIR
+
 logger = logging.getLogger(__name__)
 
 ProgressCallback = Callable[[str], None]
@@ -40,6 +42,9 @@ def download_video(
         "quiet": True,
         "no_warnings": False,
     }
+    bundled_ffmpeg = BASE_DIR / "ffmpeg.exe"
+    if bundled_ffmpeg.is_file():
+        options["ffmpeg_location"] = str(bundled_ffmpeg)
 
     if progress_callback is not None:
         def report_progress(data: dict) -> None:
@@ -56,6 +61,8 @@ def download_video(
 
     with YoutubeDL(options) as downloader:
         info = downloader.extract_info(url, download=True)
+        if QThread.currentThread().isInterruptionRequested():
+            raise InterruptedError("Descarga cancelada.")
         if not info:
             raise RuntimeError("yt-dlp no devolvió información del video.")
 
@@ -139,6 +146,10 @@ class DownloadWorker(QThread):
                 self._output_dir,
                 self.progress.emit,
             )
+        except InterruptedError:
+            logger.info("Descarga cancelada: %s", self._url)
+            self.failed.emit("Descarga cancelada.")
+            return
         except Exception as error:
             logger.exception("Falló la descarga de %s", self._url)
             self.failed.emit(str(error) or error.__class__.__name__)

@@ -12,15 +12,14 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QStyle, QSystemTrayIcon
 
 from core.downloader import DownloadWorker
-from core.player import WallpaperPlayer
+from core.monitor_watcher import MonitorWatcher
+from core.paths import CONFIG_PATH, WALLPAPERS_DIR, configure_dll_search_path
 from ui.main_window import MainWindow
 
-APP_DIR = Path(__file__).resolve().parent
-WALLPAPERS_DIR = APP_DIR / "wallpapers"
-CONFIG_PATH = APP_DIR / "config.json"
 DEFAULT_CONFIG = {
     "last_wallpaper": None,
     "autoplay_last_wallpaper": True,
+    "pause_on_fullscreen": True,
 }
 
 logging.basicConfig(
@@ -42,6 +41,8 @@ def load_config() -> tuple[dict, str | None]:
         config = {**DEFAULT_CONFIG, **stored}
         if not isinstance(config["autoplay_last_wallpaper"], bool):
             raise ValueError("autoplay_last_wallpaper debe ser true o false.")
+        if not isinstance(config["pause_on_fullscreen"], bool):
+            raise ValueError("pause_on_fullscreen debe ser true o false.")
         if config["last_wallpaper"] is not None and not isinstance(config["last_wallpaper"], str):
             raise ValueError("last_wallpaper debe ser una ruta o null.")
         return config, None
@@ -59,6 +60,9 @@ def save_config(config: dict) -> None:
 
 
 def main() -> int:
+    configure_dll_search_path()
+    from core.player import WallpaperPlayer
+
     app = QApplication(sys.argv)
     app.setApplicationName("WinLiveWall")
     app.setQuitOnLastWindowClosed(False)
@@ -66,23 +70,41 @@ def main() -> int:
     WALLPAPERS_DIR.mkdir(parents=True, exist_ok=True)
     config, config_warning = load_config()
     player = WallpaperPlayer()
-    window = MainWindow(WALLPAPERS_DIR)
+    window = MainWindow(WALLPAPERS_DIR, config["pause_on_fullscreen"])
+    monitor_watcher = MonitorWatcher(window)
 
     worker: DownloadWorker | None = None
     exiting = False
+    wallpaper_active = False
+    manual_paused = False
+    auto_paused = False
+    pause_action: QAction | None = None
+    resume_action: QAction | None = None
 
-    def update_config(last_wallpaper: str | None) -> None:
-        config["last_wallpaper"] = last_wallpaper
+    def persist_config() -> None:
         try:
             save_config(config)
         except OSError as error:
-            logger.exception("No se pudo guardar config.json")
+            logger.exception("No se pudo guardar la configuración")
             window.show_warning(
                 "No se pudo guardar la configuración",
                 f"El fondo funciona, pero no se pudo guardar la configuración:\n{error}",
             )
 
+    def update_playback_controls() -> None:
+        paused = manual_paused or auto_paused
+        window.set_playback_state(wallpaper_active, paused)
+        if pause_action is not None:
+            pause_action.setEnabled(wallpaper_active and not manual_paused)
+        if resume_action is not None:
+            resume_action.setEnabled(wallpaper_active and paused)
+
+    def update_config(last_wallpaper: str | None) -> None:
+        config["last_wallpaper"] = last_wallpaper
+        persist_config()
+
     def start_wallpaper(path: str) -> None:
+        nonlocal wallpaper_active, manual_paused, auto_paused
         try:
             player.play(path)
         except Exception as error:
@@ -91,10 +113,18 @@ def main() -> int:
             window.show_error("Error al reproducir", str(error))
             return
 
+        wallpaper_active = True
+        manual_paused = False
+        auto_paused = False
         update_config(path)
-        window.set_status(f"Fondo activo: {Path(path).name}")
+        if monitor_watcher.is_obstructed:
+            foreground_obstruction_changed(True)
+        else:
+            window.set_status(f"Fondo activo: {Path(path).name}")
+            update_playback_controls()
 
     def stop_wallpaper() -> None:
+        nonlocal wallpaper_active, manual_paused, auto_paused
         try:
             player.stop()
         except Exception as error:
@@ -102,8 +132,69 @@ def main() -> int:
             window.show_error("Error al detener", str(error))
             return
 
+        wallpaper_active = False
+        manual_paused = False
+        auto_paused = False
         update_config(None)
+        update_playback_controls()
         window.set_status("Fondo animado detenido.")
+
+    def set_manual_pause(paused: bool) -> None:
+        nonlocal manual_paused, auto_paused
+        if not wallpaper_active:
+            return
+
+        should_remain_auto_paused = not paused and monitor_watcher.is_obstructed
+        try:
+            if paused or should_remain_auto_paused:
+                player.pause()
+            else:
+                player.resume()
+        except Exception as error:
+            logger.exception("No se pudo cambiar el estado de pausa")
+            window.show_error("Error de reproducción", str(error))
+            return
+
+        manual_paused = paused
+        auto_paused = should_remain_auto_paused
+        update_playback_controls()
+        if paused:
+            window.set_status("Fondo pausado manualmente.")
+        elif should_remain_auto_paused:
+            window.set_status("Fondo pausado mientras otra ventana ocupa la pantalla.")
+        else:
+            window.set_status("Fondo animado reanudado.")
+
+    def foreground_obstruction_changed(obstructed: bool) -> None:
+        nonlocal auto_paused
+        if not wallpaper_active:
+            return
+
+        if obstructed and not manual_paused and not auto_paused:
+            try:
+                player.pause()
+            except Exception as error:
+                logger.exception("No se pudo pausar automáticamente el fondo")
+                window.show_error("Error de reproducción", str(error))
+                return
+            auto_paused = True
+            window.set_status("Fondo pausado mientras otra ventana ocupa la pantalla.")
+        elif not obstructed and auto_paused and not manual_paused:
+            try:
+                player.resume()
+            except Exception as error:
+                logger.exception("No se pudo reanudar automáticamente el fondo")
+                window.show_error("Error de reproducción", str(error))
+                return
+            auto_paused = False
+            window.set_status("Fondo animado reanudado.")
+
+        update_playback_controls()
+
+    def set_auto_pause_enabled(enabled: bool) -> None:
+        config["pause_on_fullscreen"] = enabled
+        monitor_watcher.set_enabled(enabled)
+        persist_config()
 
     def begin_download(url: str) -> None:
         nonlocal worker
@@ -156,9 +247,15 @@ def main() -> int:
     tray_menu = QMenu()
     show_action = QAction("Abrir WinLiveWall", tray_menu)
     show_action.triggered.connect(show_window)
+    pause_action = QAction("Pausar fondo", tray_menu)
+    pause_action.triggered.connect(lambda: set_manual_pause(True))
+    resume_action = QAction("Reanudar fondo", tray_menu)
+    resume_action.triggered.connect(lambda: set_manual_pause(False))
     quit_action = QAction("Salir", tray_menu)
     quit_action.triggered.connect(app.quit)
     tray_menu.addAction(show_action)
+    tray_menu.addAction(pause_action)
+    tray_menu.addAction(resume_action)
     tray_menu.addSeparator()
     tray_menu.addAction(quit_action)
     tray_icon.setContextMenu(tray_menu)
@@ -179,7 +276,12 @@ def main() -> int:
     window.download_requested.connect(begin_download)
     window.wallpaper_selected.connect(start_wallpaper)
     window.wallpaper_stopped.connect(stop_wallpaper)
+    window.wallpaper_pause_requested.connect(lambda: set_manual_pause(True))
+    window.wallpaper_resume_requested.connect(lambda: set_manual_pause(False))
+    window.auto_pause_changed.connect(set_auto_pause_enabled)
     window.wallpaper_deletion_requested.connect(wallpaper_deletion_requested)
+    monitor_watcher.obstruction_changed.connect(foreground_obstruction_changed)
+    update_playback_controls()
 
     def shutdown() -> None:
         nonlocal exiting
@@ -189,16 +291,20 @@ def main() -> int:
         if worker is not None and worker.isRunning():
             worker.requestInterruption()
             worker.wait()
+        monitor_watcher.stop()
         try:
             player.stop()
         except Exception:
             logger.exception("Error al cerrar el reproductor")
+        tray_icon.hide()
 
     app.aboutToQuit.connect(shutdown)
 
     window.show()
     if config_warning:
         QMessageBox.warning(window, "Configuración", config_warning)
+
+    monitor_watcher.set_enabled(config["pause_on_fullscreen"])
 
     last_wallpaper = config.get("last_wallpaper")
     if config.get("autoplay_last_wallpaper") and last_wallpaper:

@@ -1,0 +1,24 @@
+# Entorno y caché de Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Compilación e instalador (archivos pesados)
+build/
+dist/
+installer_output/
+*.spec
+
+# Binarios externos
+libmpv-2.dll
+mpv-2.dll
+ffmpeg.exe
+ffprobe.exe
+
+# Contenido descargado por el usuario
+wallpapers/*.mp4
+wallpapers/*.jpg
+wallpapers/*.jpeg
+wallpapers/*.png
+wallpapers/*.webp

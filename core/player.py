@@ -8,6 +8,9 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QWidget
 
 from core.desktop_hook import DesktopHook
+from core.paths import configure_dll_search_path
+
+configure_dll_search_path()
 
 
 class WallpaperPlayer:
@@ -52,13 +55,19 @@ class WallpaperPlayer:
             player = mpv.MPV(
                 wid=hwnd,
                 loop_file="inf",
-                mute="yes",
+                ao="null",
+                mute=True,
+                aid="no",
                 panscan=1.0,
                 hwdec="auto-safe",
                 vo="gpu",
                 input_default_bindings=False,
                 input_vo_keyboard=False,
                 osc=False,
+                osd_level=0,
+                cache="yes",
+                demuxer_max_bytes="50MiB",
+                demuxer_max_back_bytes="10MiB",
             )
             player.play(str(path))
         except Exception:
@@ -69,6 +78,14 @@ class WallpaperPlayer:
         host.show()
         self._host = host
         self._mpv = player
+
+    def pause(self) -> None:
+        if self._mpv is not None:
+            self._mpv.pause = True
+
+    def resume(self) -> None:
+        if self._mpv is not None:
+            self._mpv.pause = False
 
     def stop(self) -> None:
         player, self._mpv = self._mpv, None

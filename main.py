@@ -12,6 +12,7 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QStyle, QSystemTrayIcon
 
 from core.downloader import DownloadWorker
+from core.importer import ImportWorker, ImportSummary
 from core.monitor_watcher import MonitorWatcher
 from core.paths import CONFIG_PATH, WALLPAPERS_DIR, configure_dll_search_path
 from ui.main_window import MainWindow
@@ -73,7 +74,7 @@ def main() -> int:
     window = MainWindow(WALLPAPERS_DIR, config["pause_on_fullscreen"])
     monitor_watcher = MonitorWatcher(window)
 
-    worker: DownloadWorker | None = None
+    worker: DownloadWorker | ImportWorker | None = None
     exiting = False
     wallpaper_active = False
     manual_paused = False
@@ -228,6 +229,47 @@ def main() -> int:
         current_worker.finished.connect(current_worker.deleteLater)
         current_worker.start()
 
+    def begin_import(paths: list[str]) -> None:
+        nonlocal worker
+        if worker is not None and worker.isRunning():
+            window.set_status("Espera a que termine la tarea actual.")
+            return
+
+        worker = ImportWorker(paths, WALLPAPERS_DIR, window)
+        current_worker = worker
+
+        def import_completed(summary: ImportSummary) -> None:
+            window.set_busy(False)
+            window.refresh_gallery()
+
+            messages = []
+            if summary.imported:
+                messages.append(f"Se importaron {len(summary.imported)} video(s).")
+            if summary.thumbnail_warnings:
+                messages.append(
+                    f"{len(summary.thumbnail_warnings)} sin miniatura."
+                )
+            if summary.errors:
+                messages.append(f"{len(summary.errors)} no se pudieron importar.")
+            if summary.cancelled:
+                messages.append("Importación cancelada.")
+            window.set_status(" ".join(messages) or "No se importaron videos.")
+
+            if summary.errors:
+                details = "\n".join(summary.errors[:10])
+                window.show_warning("Importación incompleta", details)
+
+        def release_worker() -> None:
+            nonlocal worker
+            if worker is current_worker:
+                worker = None
+
+        current_worker.progress.connect(window.set_status)
+        current_worker.completed.connect(import_completed)
+        current_worker.finished.connect(release_worker)
+        current_worker.finished.connect(current_worker.deleteLater)
+        current_worker.start()
+
     def wallpaper_deletion_requested(path: str) -> None:
         active_wallpaper = config.get("last_wallpaper")
         if active_wallpaper and Path(active_wallpaper).resolve() == Path(path).resolve():
@@ -274,6 +316,7 @@ def main() -> int:
         logger.warning("La bandeja del sistema no está disponible; cerrar la ventana terminará la aplicación.")
 
     window.download_requested.connect(begin_download)
+    window.import_requested.connect(begin_import)
     window.wallpaper_selected.connect(start_wallpaper)
     window.wallpaper_stopped.connect(stop_wallpaper)
     window.wallpaper_pause_requested.connect(lambda: set_manual_pause(True))

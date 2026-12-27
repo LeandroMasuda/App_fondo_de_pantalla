@@ -4,11 +4,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QCloseEvent, QIcon, QPixmap
+from PySide6.QtCore import QMimeData, QSize, Qt, Signal
+from PySide6.QtGui import (
+    QCloseEvent,
+    QDragEnterEvent,
+    QDragMoveEvent,
+    QDropEvent,
+    QIcon,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -23,9 +31,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.importer import (
+    SUPPORTED_VIDEO_EXTENSIONS,
+    VIDEO_FILE_FILTER,
+    is_supported_video,
+)
+
 
 class MainWindow(QMainWindow):
     download_requested = Signal(str)
+    import_requested = Signal(object)
     wallpaper_selected = Signal(str)
     wallpaper_stopped = Signal()
     wallpaper_pause_requested = Signal()
@@ -48,6 +63,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("WinLiveWall")
         self.setMinimumSize(760, 560)
         self.resize(920, 680)
+        self.setAcceptDrops(True)
         self.setStyleSheet(
             """
             QMainWindow, QWidget#centralWidget { background: #111318; color: #e8eaf0; }
@@ -78,6 +94,7 @@ class MainWindow(QMainWindow):
 
         central = QWidget()
         central.setObjectName("centralWidget")
+        central.setAcceptDrops(True)
         self.setCentralWidget(central)
         layout = QVBoxLayout(central)
         layout.setContentsMargins(24, 22, 24, 20)
@@ -97,13 +114,17 @@ class MainWindow(QMainWindow):
 
         url_row = QHBoxLayout()
         self.url_input = QLineEdit()
+        self.url_input.setAcceptDrops(False)
         self.url_input.setPlaceholderText("Pega una URL de YouTube Shorts, TikTok o Instagram Reels")
         self.url_input.returnPressed.connect(self._request_download)
         self.download_button = QPushButton("Descargar")
         self.download_button.setObjectName("primaryButton")
         self.download_button.clicked.connect(self._request_download)
+        self.import_button = QPushButton("Importar video")
+        self.import_button.clicked.connect(self._open_import_dialog)
         url_row.addWidget(self.url_input, 1)
         url_row.addWidget(self.download_button)
+        url_row.addWidget(self.import_button)
 
         self.auto_pause_checkbox = QCheckBox(
             "Pausar automáticamente en pantalla completa / maximizado"
@@ -159,7 +180,12 @@ class MainWindow(QMainWindow):
         self.gallery.clear()
         self._wallpapers_dir.mkdir(parents=True, exist_ok=True)
 
-        for video_path in sorted(self._wallpapers_dir.glob("*.mp4"), key=lambda item: item.name.lower()):
+        video_paths = (
+            path
+            for path in self._wallpapers_dir.iterdir()
+            if path.is_file() and path.suffix.casefold() in SUPPORTED_VIDEO_EXTENSIONS
+        )
+        for video_path in sorted(video_paths, key=lambda item: item.name.lower()):
             item = QListWidgetItem(video_path.stem)
             item.setData(Qt.ItemDataRole.UserRole, str(video_path.resolve()))
             item.setTextAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
@@ -185,6 +211,7 @@ class MainWindow(QMainWindow):
     def set_busy(self, busy: bool) -> None:
         self._busy = busy
         self.download_button.setEnabled(not busy)
+        self.import_button.setEnabled(not busy)
         self.url_input.setEnabled(not busy)
         self.auto_pause_checkbox.setEnabled(not busy)
         self._update_controls()
@@ -215,6 +242,65 @@ class MainWindow(QMainWindow):
         self.set_busy(True)
         self.set_status("Preparando descarga…")
         self.download_requested.emit(url)
+
+    def _open_import_dialog(self) -> None:
+        if self._busy:
+            return
+        dialog_result = QFileDialog.getOpenFileNames(
+            self,
+            "Importar videos",
+            "",
+            VIDEO_FILE_FILTER,
+        )
+        paths = dialog_result[0]
+        if paths:
+            self._request_import(paths)
+
+    def _request_import(self, paths: list[str]) -> None:
+        supported_paths = [path for path in paths if is_supported_video(path)]
+        if not supported_paths:
+            self.set_status("Selecciona archivos de video compatibles.")
+            return
+        if self._busy:
+            self.set_status("Espera a que termine la tarea actual.")
+            return
+
+        self.set_busy(True)
+        self.set_status(f"Importando {len(supported_paths)} video(s)…")
+        self.import_requested.emit(supported_paths)
+
+    @staticmethod
+    def _local_video_paths(mime_data: QMimeData) -> list[str]:
+        if not mime_data.hasUrls():
+            return []
+        paths = []
+        for url in mime_data.urls():
+            if not url.isLocalFile():
+                continue
+            path = url.toLocalFile()
+            if is_supported_video(path):
+                paths.append(path)
+        return paths
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if not self._busy and self._local_video_paths(event.mimeData()):
+            event.acceptProposedAction()
+            return
+        event.ignore()
+
+    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
+        if not self._busy and self._local_video_paths(event.mimeData()):
+            event.acceptProposedAction()
+            return
+        event.ignore()
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        paths = self._local_video_paths(event.mimeData())
+        if not self._busy and paths:
+            self._request_import(paths)
+            event.acceptProposedAction()
+            return
+        event.ignore()
 
     def _play_selected(self, _item: QListWidgetItem | None = None) -> None:
         item = self.gallery.currentItem()

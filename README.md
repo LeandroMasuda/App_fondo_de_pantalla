@@ -26,6 +26,15 @@ abrir la aplicación.
 El MVP reproduce el fondo en la pantalla principal. El acceso a ciertos videos
 puede depender de las restricciones y autenticación del servicio de origen.
 
+## Importar videos locales
+
+Usa **Importar video** para seleccionar uno o varios archivos `.mp4`, `.mkv`,
+`.webm`, `.mov` o `.avi`, o arrástralos desde el Explorador de Windows a la
+ventana. La importación se ejecuta en segundo plano, copia los videos a
+`wallpapers/` y genera miniaturas con FFmpeg cuando está disponible. Si el
+nombre ya existe, se conserva el video anterior y se importa con un sufijo
+numérico.
+
 La opción **Pausar automáticamente en pantalla completa / maximizado** viene
 activada por defecto. Se comprueba la ventana activa cada segundo y se puede
 cambiar desde la ventana principal; el estado queda guardado en `config.json`.

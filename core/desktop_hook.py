@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import time
 
 import win32api
 import win32con
@@ -19,35 +20,67 @@ class DesktopHook:
         if not progman:
             raise RuntimeError("No se encontró la ventana Progman del escritorio.")
 
-        result = ctypes.c_ulong()
-        ctypes.windll.user32.SendMessageTimeoutW(
-            progman,
-            self._PROGRAM_MANAGER_MESSAGE,
-            0,
-            0,
-            0x0002,
-            1000,
-            ctypes.byref(result),
-        )
+        for attempt in range(3):
+            for w_param, l_param in ((0xD, 0x1), (0, 0)):
+                result = ctypes.c_ulong()
+                ctypes.windll.user32.SendMessageTimeoutW(
+                    progman,
+                    self._PROGRAM_MANAGER_MESSAGE,
+                    w_param,
+                    l_param,
+                    0x0002,
+                    1000,
+                    ctypes.byref(result),
+                )
 
+            worker = self._find_classic_worker()
+            if worker:
+                return worker
+
+            worker = self._find_child_worker(progman)
+            if worker:
+                return worker
+
+            if attempt < 2:
+                time.sleep(0.05)
+
+        # Some Explorer configurations do not expose a separate WorkerW host.
+        # Parenting to Progman is preferable to preventing the wallpaper from starting.
+        return progman
+
+    @staticmethod
+    def _find_classic_worker() -> int:
         desktop_host = 0
 
         def find_desktop_view(hwnd: int, _extra: object) -> bool:
             nonlocal desktop_host
-            view = win32gui.FindWindowEx(hwnd, 0, "SHELLDLL_DefView", None)
-            if view:
+            if win32gui.FindWindowEx(hwnd, 0, "SHELLDLL_DefView", None):
                 desktop_host = hwnd
                 return False
             return True
 
         win32gui.EnumWindows(find_desktop_view, None)
         if not desktop_host:
-            raise RuntimeError("No se encontró la vista de iconos del escritorio.")
+            return 0
+        return win32gui.FindWindowEx(0, desktop_host, "WorkerW", None)
 
-        worker = win32gui.FindWindowEx(0, desktop_host, "WorkerW", None)
-        if not worker:
-            raise RuntimeError("No se encontró una ventana WorkerW para el fondo animado.")
-        return worker
+    @staticmethod
+    def _find_child_worker(progman: int) -> int:
+        worker = win32gui.FindWindowEx(progman, 0, "WorkerW", None)
+        if worker:
+            return worker
+
+        child_worker = 0
+
+        def find_worker(hwnd: int, _extra: object) -> bool:
+            nonlocal child_worker
+            if win32gui.GetClassName(hwnd) == "WorkerW" and win32gui.GetParent(hwnd) == progman:
+                child_worker = hwnd
+                return False
+            return True
+
+        win32gui.EnumChildWindows(progman, find_worker, None)
+        return child_worker
 
     def attach_window(self, hwnd: int) -> None:
         worker = self.find_worker_window()
